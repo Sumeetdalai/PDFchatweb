@@ -44,52 +44,40 @@ const steps: { name: string; description: string; icon: IconName }[] = [
 ]
 
 const prompts = ['Summarize this document', 'What are the key takeaways?', 'Show me the main topics']
-const sample = {
-  name: 'The Future of Clean Energy.pdf',
-  pages: [
-    { number: 1, text: 'Clean Energy Outlook. Solar and wind deployment is expanding as installation costs fall. The report identifies grid capacity, long permitting timelines, and uneven access to financing as the main barriers to faster deployment.' },
-    { number: 2, text: 'Energy storage helps match supply with demand. Lithium-ion batteries can shift daytime solar power into the evening, while pumped hydro and other long-duration technologies can cover longer gaps in generation. The right mix depends on regional resources and demand patterns.' },
-    { number: 3, text: 'The report recommends upgrading transmission lines, streamlining permitting, and investing in workforce training. It also proposes tracking grid connection times and storage capacity to measure progress.' },
-  ],
+
+type DocumentData = {
+  name: string
+  pages: {
+    number: number
+    text: string
+  }[]
 }
-type DocumentData = typeof sample
-type Message = { id: number; question: string; excerpts: DocumentData['pages']; overview: boolean }
+type Message = {
+  id: number
+  question: string
+  answer: string
+  sources: {
+  chunk: string
+  distance: number
+}[]
+  excerpts: DocumentData['pages']
+  overview: boolean
+}
 
 const stopwords = new Set('what which where who how when why are was were the and about for does did say this that tell show me you can could would please explain give your pdf document with from have any into'.split(' '))
 const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
   .filter(word => word.length > 1 && !stopwords.has(word))
   .map(word => word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word)
 
-function findExcerpts(question: string, pages: DocumentData['pages']) {
-  const overview = /summari[sz]|summary|takeaways|overview|main topics|about\??$/i.test(question)
-  const terms = [...new Set(words(question))]
-  const pageRequest = question.match(/\bpage\s+(\d+)\b/i)
-  if (overview || pageRequest) {
-    const selected = pageRequest ? pages.filter(page => page.number === Number(pageRequest[1])) : pages.filter(page => page.text).slice(0, 3)
-    return { overview, excerpts: selected.filter(page => page.text).map(page => ({ ...page, text: excerpt(page.text) })) }
-  }
-  const candidates = pages.flatMap(page => {
-    const sentences = page.text.match(/[^.!?]+(?:[.!?]+|$)/g) ?? []
-    return sentences.map((sentence, i) => {
-      const tokens = new Set(words(sentence))
-      return { number: page.number, text: excerpt(sentences.slice(Math.max(0, i - 1), i + 2).join(' ')), score: terms.filter(term => tokens.has(term)).length }
-    })
-  }).filter(result => result.score > 0).sort((a, b) => b.score - a.score)
-  const unique = new Map<number, DocumentData['pages'][number]>()
-  for (const result of candidates) if (!unique.has(result.number)) unique.set(result.number, result)
-  return { overview, excerpts: [...unique.values()].slice(0, 2) }
-}
 
-function excerpt(text: string) {
-  const clean = text.replace(/\s+/g, ' ').trim()
-  return clean.length > 370 ? clean.slice(0, 367).replace(/\s+\S*$/, '') + '…' : clean
-}
+
 
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-mint px-5 text-sm font-bold text-[#081710] transition hover:bg-[#a6ffe9] disabled:cursor-not-allowed disabled:bg-[#31514a] disabled:text-[#e3f1ed]'
 const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-panel px-4 text-sm font-semibold text-ink transition hover:border-[#538578] hover:bg-[#162320]'
 
 export default function App() {
   const [doc, setDoc] = useState<DocumentData | null>(null)
+  const [documentId, setDocumentId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -119,38 +107,100 @@ export default function App() {
     setSource(null)
   }
 
-  async function openPdf(file?: File) {
-    if (!file || busy) return
-    setError('')
-    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') return setError('Choose a PDF file to continue.')
-    if (file.size > 25 * 1024 * 1024) return setError('This PDF is over 25 MB. Choose a smaller file.')
-    setBusy(true)
-    try {
-      const [pdfjs, worker, buffer] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'), file.arrayBuffer()])
-      pdfjs.GlobalWorkerOptions.workerSrc = worker.default
-      const task = pdfjs.getDocument({ data: buffer, isEvalSupported: false })
-      try {
-        const pdf = await task.promise
-        const pages: DocumentData['pages'] = []
-        for (let n = 1; n <= pdf.numPages; n++) {
-          const page = await pdf.getPage(n)
-          const content = await page.getTextContent()
-          pages.push({ number: n, text: content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('').trim() })
-        }
-        if (pages.some(page => page.text)) enter({ name: file.name, pages })
-        else setError('No selectable text was found. Try a text-based PDF rather than a scan.')
-      } finally { await task.destroy() }
-    } catch {
-      setError("This PDF couldn’t be opened. It may be damaged or password-protected.")
-    } finally { setBusy(false) }
+  
+async function openPdf(file?: File) {
+  if (!file || busy) return
+
+  setError('')
+
+  if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+    return setError('Choose a PDF file to continue.')
   }
 
-  function ask(text: string) {
-    if (!doc || !text.trim()) return
-    const clean = text.trim()
-    setMessages(old => [...old, { id: old.length + 1, question: clean, ...findExcerpts(clean, doc.pages) }])
-    setQuestion('')
+  if (file.size > 25 * 1024 * 1024) {
+    return setError('This PDF is over 25 MB. Choose a smaller file.')
   }
+
+  setBusy(true)
+
+  try {
+    const formData = new FormData()
+    formData.append('file', file)
+
+    const response = await fetch('http://localhost:8000/api/upload', {
+      method: 'POST',
+      body: formData,
+    })
+
+    const data = await response.json()
+
+    if (!response.ok) {
+      throw new Error(data.detail || 'PDF upload failed.')
+    }
+
+setDocumentId(data.document_id)
+
+setDoc({
+  name: data.file_name,
+  pages: [],
+})
+
+setMessages([])
+setQuestion('')
+setSource(null)
+  } catch (err) {
+    setError(err instanceof Error ? err.message : 'Something went wrong.')
+  } finally {
+    setBusy(false)
+  }
+}
+
+
+ 
+async function ask(text: string) {
+  if (!documentId || !text.trim()) return
+
+  const clean = text.trim()
+
+  setQuestion('')
+  setBusy(true)
+
+  try {
+    const response = await fetch('http://localhost:8000/api/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        document_id: documentId,
+        question: clean,
+      }),
+    })
+
+    const data = await response.json()
+
+    if (!response.ok) {
+      throw new Error(data.detail || 'Failed to get an answer.')
+    }
+
+    setMessages(old => [
+      ...old,
+      {
+        id: old.length + 1,
+        question: clean,
+        answer: data.answer,
+        sources: data.sources,
+        excerpts: [],
+        overview: false,
+      },
+    ])
+  } catch (err) {
+    setError(err instanceof Error ? err.message : 'Something went wrong.')
+  } finally {
+    setBusy(false)
+  }
+}
+
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -164,8 +214,20 @@ export default function App() {
           <span className="grid size-9 place-items-center rounded-[9px] bg-mint text-[#081710]"><Icon name="logo" size={22}/></span>
           <span>Doc<span className="text-mint">Query</span></span>
         </div>
-        {doc ? <button className={secondary} onClick={() => { setDoc(null); setMessages([]) }}><Icon name="back" size={16}/> New PDF</button>
-          : <button className={secondary} disabled={busy} onClick={() => enter(sample)}><Icon name="file" size={16}/> Try a sample <Icon name="arrow" size={14}/></button>}
+       {doc && (
+  <button
+    className={secondary}
+    onClick={() => {
+      setDoc(null)
+      setDocumentId(null)
+      setMessages([])
+      setQuestion('')
+      setError('')
+    }}
+  >
+    <Icon name="back" size={16}/> New PDF
+  </button>
+)}
       </div>
     </header>
 
@@ -227,13 +289,30 @@ export default function App() {
               <div className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-tr-sm border border-[#365b51] bg-[#182e28] px-4 py-3 text-sm break-words"><span className="sr-only">You: </span>{message.question}</div>
               <div className="flex items-start gap-2.5">
                 <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#19392f] text-mint"><Icon name="spark" size={17}/></span>
-                <div className="min-w-0 space-y-3 rounded-2xl rounded-tl-sm border border-line bg-base px-4 py-3 text-sm leading-6 break-words">
-                  <p>{message.excerpts.length ? (message.overview ? 'Here’s a quick look at the opening pages:' : 'Here are the most relevant passages I found:') : 'I couldn’t find a matching passage. Try a more specific term from the PDF or ask about a page number.'}</p>
-                  {message.excerpts.map(passage => <div key={passage.number}>
-                    <blockquote className="border-l-2 border-[#3c6c5d] pl-3 text-muted">{passage.text}</blockquote>
-                    <button className="mt-1 inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-sm font-semibold text-mint hover:bg-[#182e28]" onClick={event => { returnFocus.current = event.currentTarget; setSource(passage.number) }}><Icon name="file" size={15}/> Page {passage.number}<Icon name="arrow" size={13}/></button>
-                  </div>)}
-                </div>
+                
+<div className="min-w-0 space-y-3 rounded-2xl rounded-tl-sm border border-line bg-base px-4 py-3 text-sm leading-6 break-words">
+  <p className="whitespace-pre-wrap">{message.answer}</p>
+
+  {message.sources.length > 0 && (
+    <div className="space-y-2 border-t border-line pt-3">
+      <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+        Retrieved sources
+      </p>
+
+      {message.sources.map((source, index) => (
+        <blockquote
+          key={index}
+          className="border-l-2 border-[#3c6c5d] pl-3 text-muted"
+        >
+          {source.chunk}
+        </blockquote>
+      ))}
+    </div>
+  )}
+</div>
+
+
+               
               </div>
             </article>)}
             <div ref={logEnd}/>

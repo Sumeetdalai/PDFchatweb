@@ -10,7 +10,6 @@
     "format": "oxfmt"
   },
   "dependencies": {
-    "pdfjs-dist": "5.4.624",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
