@@ -1,8 +1,7 @@
 # PDFchatweb
 
-# PDFchat_web — AI-Powered PDF Chatbot
 
-An AI-powered PDF chatbot that allows users to upload PDF documents and interact with their content through natural language conversations.
+An PDF chatbot that allows users to upload PDF documents and interact with their content through natural language conversations.
 
 The application uses **Retrieval-Augmented Generation (RAG)** to retrieve relevant information from uploaded documents and generate context-aware answers using a locally running Large Language Model (LLM).
 
